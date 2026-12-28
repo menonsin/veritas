@@ -223,10 +223,9 @@ unsafe fn get_finality_damage_tag_ptrs() -> (Option<usize>, Option<usize>) {
         .map(|t| t.0 as usize)
         .filter(|&p| p != 0);
 
-    if finality_tag.is_some() || rupture_tag.is_some() {
-        let _ = FINALITY_TAG_PTRS.set((finality_tag, rupture_tag));
-    }
-
+    // Cache the "not available" result too: on older game builds these tags do
+    // not exist and Failed-to-resolve would otherwise be logged for every hit.
+    let _ = FINALITY_TAG_PTRS.set((finality_tag, rupture_tag));
     (finality_tag, rupture_tag)
 }
 
@@ -274,7 +273,6 @@ unsafe fn classify_finality_damage_tag(damage_info: *const c_void) -> Option<&'s
     }
 }
 
-#[named]
 fn on_damage(
     task_context: *const c_void,
     damage_by_attack_property: *const c_void,
@@ -288,7 +286,94 @@ fn on_damage(
     a10: *const c_void,
     a11: *const c_void,
 ) -> bool {
-    log::debug!(function_name!());
+    log::debug!("on_damage");
+    on_damage_common(
+        task_context,
+        damage_by_attack_property,
+        damage_info,
+        attacker_ability,
+        defender_ability,
+        attacker,
+        defender,
+        attacker_task_single_target,
+        flag,
+        a10,
+        "on_damage",
+        || {
+            ON_DAMAGE_Detour.call(
+                task_context,
+                damage_by_attack_property,
+                damage_info,
+                attacker_ability,
+                defender_ability,
+                attacker,
+                defender,
+                attacker_task_single_target,
+                flag,
+                a10,
+                a11,
+            )
+        },
+    )
+}
+
+fn on_damage_legacy(
+    task_context: *const c_void,
+    damage_by_attack_property: *const c_void,
+    damage_info: *const c_void,
+    attacker_ability: RPG_GameCore_TurnBasedAbilityComponent,
+    defender_ability: RPG_GameCore_TurnBasedAbilityComponent,
+    attacker: RPG_GameCore_GameEntity,
+    defender: RPG_GameCore_GameEntity,
+    attacker_task_single_target: RPG_GameCore_GameEntity,
+    flag: bool,
+    a10: *const c_void,
+) -> bool {
+    log::debug!("on_damage (legacy signature)");
+    on_damage_common(
+        task_context,
+        damage_by_attack_property,
+        damage_info,
+        attacker_ability,
+        defender_ability,
+        attacker,
+        defender,
+        attacker_task_single_target,
+        flag,
+        a10,
+        "on_damage_legacy",
+        || {
+            ON_DAMAGE_LEGACY_Detour.call(
+                task_context,
+                damage_by_attack_property,
+                damage_info,
+                attacker_ability,
+                defender_ability,
+                attacker,
+                defender,
+                attacker_task_single_target,
+                flag,
+                a10,
+            )
+        },
+    )
+}
+
+#[named]
+fn on_damage_common(
+    task_context: *const c_void,
+    damage_by_attack_property: *const c_void,
+    damage_info: *const c_void,
+    attacker_ability: RPG_GameCore_TurnBasedAbilityComponent,
+    defender_ability: RPG_GameCore_TurnBasedAbilityComponent,
+    attacker: RPG_GameCore_GameEntity,
+    defender: RPG_GameCore_GameEntity,
+    attacker_task_single_target: RPG_GameCore_GameEntity,
+    flag: bool,
+    a10: *const c_void,
+    hook_name: &'static str,
+    call_original: impl FnOnce() -> bool,
+) -> bool {
 
     let hp_initial = || -> Result<f64> {
         unsafe {
@@ -303,19 +388,7 @@ fn on_damage(
         }
     }();
 
-    let res = ON_DAMAGE_Detour.call(
-        task_context,
-        damage_by_attack_property,
-        damage_info,
-        attacker_ability,
-        defender_ability,
-        attacker,
-        defender,
-        attacker_task_single_target,
-        flag,
-        a10,
-        a11,
-    );
+    let res = call_original();
 
     let hp_final = || -> Result<f64> {
         unsafe {
@@ -464,7 +537,7 @@ fn on_damage(
                             })),
                             Err(e) => {
                                 log::error!("Avatar Event Error: {}", e);
-                                Err(anyhow!("{} Avatar Event Error: {}", function_name!(), e))
+                                Err(anyhow!("{} Avatar Event Error: {}", hook_name, e))
                             }
                         };
                         event = Some(e);
@@ -485,7 +558,7 @@ fn on_damage(
                             })),
                             Err(e) => {
                                 log::error!("Servant Event Error: {}", e);
-                                Err(anyhow!("{} Servant Event Error: {}", function_name!(), e))
+                                Err(anyhow!("{} Servant Event Error: {}", hook_name, e))
                             }
                         };
                         event = Some(e);
@@ -507,7 +580,7 @@ fn on_damage(
                             })),
                             Err(e) => {
                                 log::error!("Snapshot Event Error: {}", e);
-                                Err(anyhow!("{} Snapshot Event Error: {}", function_name!(), e))
+                                Err(anyhow!("{} Snapshot Event Error: {}", hook_name, e))
                             }
                         };
                         event = Some(e);
@@ -1464,6 +1537,7 @@ fn on_reset_all_entity_action_delay(instance: RPG_GameCore_TurnBasedGameMode) {
 
 detour::static_detour! {
     static ON_DAMAGE_Detour: fn(*const c_void, *const c_void, *const c_void, RPG_GameCore_TurnBasedAbilityComponent, RPG_GameCore_TurnBasedAbilityComponent, RPG_GameCore_GameEntity, RPG_GameCore_GameEntity, RPG_GameCore_GameEntity, bool, *const c_void, *const c_void) -> bool;
+    static ON_DAMAGE_LEGACY_Detour: fn(*const c_void, *const c_void, *const c_void, RPG_GameCore_TurnBasedAbilityComponent, RPG_GameCore_TurnBasedAbilityComponent, RPG_GameCore_GameEntity, RPG_GameCore_GameEntity, RPG_GameCore_GameEntity, bool, *const c_void) -> bool;
     static ON_COMBO_Detour: fn(*const c_void, RPG_GameCore_TurnBasedGameMode);
     static ON_USE_SKILL_Detour: fn(RPG_GameCore_SkillCharacterComponent, i32, *const c_void, bool, *const c_void, *const c_void, i32) -> bool;
     static ON_SET_LINEUP_Detour: fn(RPG_GameCore_BattleInstance, *const c_void, RPG_GameCore_BattleLineupData, i32, u32, bool);
@@ -1486,35 +1560,51 @@ pub fn subscribe() -> Result<()> {
     unsafe {
 
         let mut on_damage_method = None;
+        let mut on_damage_is_legacy = false;
         for (key, class) in il2cpp_runtime::get_type_table()? {
             if is_obfuscated_name(key) {
-                if let Ok(method) = class.find_method(
+                let legacy_args = vec![
+                    "RPG.GameCore.TaskContext",
+                    "RPG.GameCore.DamageByAttackProperty",
                     "*",
-                    vec![
-                        "RPG.GameCore.TaskContext",
-                        "RPG.GameCore.DamageByAttackProperty",
-                        "*",
-                        "RPG.GameCore.TurnBasedAbilityComponent",
-                        "RPG.GameCore.TurnBasedAbilityComponent",
-                        "RPG.GameCore.GameEntity",
-                        "RPG.GameCore.GameEntity",
-                        "RPG.GameCore.GameEntity",
-                        "bool",
-                        "*",
-                        "*",
-                    ],
-                ) {
+                    "RPG.GameCore.TurnBasedAbilityComponent",
+                    "RPG.GameCore.TurnBasedAbilityComponent",
+                    "RPG.GameCore.GameEntity",
+                    "RPG.GameCore.GameEntity",
+                    "RPG.GameCore.GameEntity",
+                    "bool",
+                    "*",
+                ];
+                // 4.8.51+ added one extra trailing parameter to on_damage.
+                let mut new_args = legacy_args.clone();
+                new_args.push("*");
+
+                if let Ok(method) = class.find_method("*", new_args) {
                     on_damage_method = Some(method);
+                    on_damage_is_legacy = false;
+                    break;
+                }
+                if let Ok(method) = class.find_method("*", legacy_args) {
+                    on_damage_method = Some(method);
+                    on_damage_is_legacy = true;
                     break;
                 }
             }
         }
 
-        let on_damage_method =
-            on_damage_method.ok_or_else(|| anyhow!("Failed to find on_damage method"))?;
+        let on_damage_method = on_damage_method.ok_or_else(|| {
+            anyhow!("Failed to find on_damage method (tried both 4.8.51 and legacy signatures)")
+        })?;
 
-        subscribe_function!(ON_DAMAGE_Detour, on_damage_method.va(), on_damage)
-            .context("Failed to initialize on_damage detour")?;
+        if on_damage_is_legacy {
+            log::info!("Using legacy 4.8.0 on_damage signature");
+            subscribe_function!(ON_DAMAGE_LEGACY_Detour, on_damage_method.va(), on_damage_legacy)
+                .context("Failed to initialize legacy on_damage detour")?;
+        } else {
+            log::info!("Using 4.8.51 on_damage signature");
+            subscribe_function!(ON_DAMAGE_Detour, on_damage_method.va(), on_damage)
+                .context("Failed to initialize on_damage detour")?;
+        }
 
         subscribe_function!(
             ON_RESET_ALL_ENTITY_ACTION_DELAY_Detour,

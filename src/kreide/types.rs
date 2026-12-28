@@ -35,6 +35,7 @@ pub enum RPG_GameCore_TeamType {
 
 #[il2cpp_enum_type(i32)]
 pub enum RPG_GameCore_AliveState {
+    #[strum(serialize = "Unknow", serialize = "Unknown")]
     Unknow,
     Alive,
     Limbo,
@@ -42,6 +43,7 @@ pub enum RPG_GameCore_AliveState {
     Deathrattle,
     Dying,
     Died,
+    #[strum(serialize = "WillBeDestroy", serialize = "WillBeDestroyed")]
     WillBeDestroy,
     Destroyed,
 }

@@ -22,6 +22,25 @@ fn entry() {
     thread::spawn(|| init());
 }
 
+/// Reads `RPG.Client.GlobalVars.s_VersionData` without the `#[il2cpp_field]`
+/// wrapper. That static is assigned late during the game's start-up, so a null
+/// value only means "not initialised yet"; the wrapper would log it as an ERRO
+/// with a misleading `Null pointer dereference` message.
+fn try_read_version_data() -> Result<Option<crate::kreide::types::RPG_GameCore_VersionData>> {
+    use crate::kreide::types::RPG_GameCore_VersionData;
+    use il2cpp_runtime::{Il2CppObject, System_RuntimeType};
+
+    unsafe {
+        let runtime_type =
+            System_RuntimeType::from_class(RPG_Client_GlobalVars::get_class_static()?)?;
+        let field = runtime_type.get_field("s_VersionData")?;
+        Ok(match field.get_value(std::ptr::null()) {
+            Ok(value) if !value.is_null() => Some(RPG_GameCore_VersionData(value)),
+            _ => None,
+        })
+    }
+}
+
 fn init() {
     logging::MultiLogger::init().unwrap();
     #[cfg(debug_assertions)]
@@ -71,15 +90,44 @@ fn init() {
         Err(e) => log::error!("Overlay failed to initialize: {}", e),
     }
 
-    thread::spawn(|| -> Result<()> { unsafe {
-        thread::sleep(Duration::from_secs(3));
+    thread::spawn(|| unsafe {
         let domain = il2cpp_domain_get();
         il2cpp_thread_attach(domain);
-        let version_data = RPG_Client_GlobalVars::s_VersionData()?;
-        log::info!("Game Version: {}.{}.{}", version_data.get_MajorVersion()?, version_data.get_MinorVersion()?, version_data.get_PatchVersion()?);
 
-        Ok(())
-    }});
+        // Game version is diagnostics only. `s_VersionData` can be null while the
+        // game is still starting, so poll quietly instead of failing/erroring.
+        for attempt in 1..=10 {
+            thread::sleep(Duration::from_secs(3));
+
+            match try_read_version_data() {
+                Ok(Some(version_data)) => {
+                    match (
+                        version_data.get_MajorVersion(),
+                        version_data.get_MinorVersion(),
+                        version_data.get_PatchVersion(),
+                    ) {
+                        (Ok(major), Ok(minor), Ok(patch)) => {
+                            log::info!("Game Version: {major}.{minor}.{patch}");
+                        }
+                        (major, minor, patch) => {
+                            log::warn!(
+                                "Game VersionData found but version getters failed: major={major:?}, minor={minor:?}, patch={patch:?}"
+                            );
+                        }
+                    }
+                    return;
+                }
+                Ok(None) => {
+                    log::debug!("Game VersionData not initialised yet (attempt {attempt}/10)");
+                }
+                Err(e) => {
+                    log::debug!("Game VersionData probe failed (attempt {attempt}/10): {e}");
+                }
+            }
+        }
+
+        log::warn!("Game VersionData unavailable after 30s; continuing without game version");
+    });
 }
 
 
