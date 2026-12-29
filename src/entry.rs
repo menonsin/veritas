@@ -41,6 +41,21 @@ fn try_read_version_data() -> Result<Option<crate::kreide::types::RPG_GameCore_V
     }
 }
 
+/// Opt-out switch for the `edio11`/egui overlay. Hiding the UI (`hide_ui`) is not
+/// enough to stop the Present/WndProc hooks, so this skips `set_overlay` entirely
+/// while keeping battle hooks, logging and the local API server working. The UI
+/// (including its auto-export hook) is not created in this mode.
+fn overlay_disabled() -> bool {
+    let env_disabled = match std::env::var("VERITAS_DISABLE_OVERLAY") {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    };
+    env_disabled || std::path::Path::new("veritas.no_overlay").exists()
+}
+
 fn init() {
     logging::MultiLogger::init().unwrap();
     #[cfg(debug_assertions)]
@@ -75,6 +90,12 @@ fn init() {
 
     thread::spawn(|| server::start_server());
 
+    if overlay_disabled() {
+        log::warn!(
+            "Overlay disabled by veritas.no_overlay marker or VERITAS_DISABLE_OVERLAY; \
+             battle hooks, logging and the API server remain active; UI and auto-export are disabled"
+        );
+    } else {
         match edio11::set_overlay(
             env!("CARGO_PKG_NAME"),
             Box::new(|ctx| {
@@ -88,6 +109,7 @@ fn init() {
         ) {
         Ok(_) => log::info!("Overlay initialized successfully"),
         Err(e) => log::error!("Overlay failed to initialize: {}", e),
+        }
     }
 
     thread::spawn(|| unsafe {
